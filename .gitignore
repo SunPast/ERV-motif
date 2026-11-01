@@ -1,0 +1,16 @@
+# downloaded reference data: never commit (see scripts/fetch_refs.sh)
+refs/archives/
+refs/pwm/
+refs/consensus/consensus_columns.tsv.gz
+refs/genome/
+refs/meme.tar.gz
+
+# MEME Suite build
+tools/
+
+# intermediates and results
+work/
+results/
+logs/
+*.pyc
+__pycache__/

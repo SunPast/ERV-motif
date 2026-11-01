@@ -1,0 +1,22 @@
+inputs
+rmsk	UCSC hg38 rmsk.txt (rmsk library 2014-01-31, RepeatMasker 4.0.5)
+genome	GRCh38.primary_assembly.genome.fa
+subfamilies	refs/subfamilies.csv (550 ERV subfamilies)
+
+parameters
+min_cov	10
+min_cov_frac	0.05
+iupac_minor	0.25
+min_len	20
+best_frac	0.3
+min_copies	30
+iterations	3
+draft_frac	0.1
+window	800
+step	600
+
+totals
+requested	550
+no_loci	0
+too_short	23
+written	550
