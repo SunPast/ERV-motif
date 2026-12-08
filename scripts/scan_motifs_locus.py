@@ -8,17 +8,17 @@ missed LTR7/LTR7B entirely, while the same families at locus level show 55-88%
 of copies carrying NANOG/KLF4/SOX2 against 8-11% in controls.
 
 Design
-  * per subfamily: up to --max-copies least-diverged genomic copies (>= 50 bp)
-  * control: one order-1 Markov sequence per copy, matched length (paired)
+  * per subfamily: up to --max-copies least-diverged genomic copies (default 100)
+  * control: --n-control order-1 Markov sequences per copy (default 5)
   * FIMO on both with the full motif library, p < 1e-4
-  * per motif: k1 copies with >=1 hit, k2 control copies with >=1 hit
-  * binomial test of k1 against p0 = (k2 + 0.5) / (n + 1), then BH across all
+  * per motif: k1 copies with >=1 hit, k2 control sequences with >=1 hit
+  * binomial test of k1 against p0 = (k2 + 0.5) / (5*n + 1), then BH across all
     motifs of that subfamily
 
 Outputs
   <outdir>/erv_subfamily_tf_motifs.tsv   passing (subfamily, motif) rows
   <outdir>/scan_summary.tsv              per subfamily counts
-  <outdir>/raw/<subfamily>.tsv.gz        per-copy hit table for auditing
+  <outdir>/raw/<subfamily>.tsv.gz        per-copy hit table (copy -> motif ids)
 """
 import argparse
 import glob
@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 from collections import defaultdict
 from multiprocessing import get_context
 
@@ -151,17 +152,24 @@ def run_fimo(motifs, seqs, bg, workdir, tag):
 
 
 def scan_one(job):
-    name, loci, pwm, bg, max_copies, qval, min_frac, min_copies_hit, outdir, seed, pseudo = job
+    name, loci, pwm, bg, max_copies, qval, min_frac, min_copies_hit, outdir, seed, pseudo, n_ctrl = job
     rng = random.Random(seed)
-    chosen = loci[:max_copies]
+    chosen = loci if max_copies <= 0 else loci[:max_copies]
+    # Several Markov draws per copy: the null hit rate is estimated from
+    # n_copies * n_control sequences instead of n_copies, which removes most of
+    # the run-to-run churn in q (a single draw gives a null rate with SD ~0.03,
+    # enough to flip ~20% of the passing set between two runs).
     if pseudo:
         # negative control: the "copies" are themselves Markov draws, so any
         # enrichment can only be noise
         obs = {f"S{i}": markov(s, rng) for i, s in enumerate(chosen)}
-        ctrl = {f"S{i}": markov(s, rng) for i, s in enumerate(chosen)}
     else:
         obs = {f"S{i}": s for i, s in enumerate(chosen)}
-        ctrl = {f"S{i}": markov(s, rng) for i, s in enumerate(chosen)}
+    ctrl = {}
+    for j in range(n_ctrl):
+        for i, s in enumerate(chosen):
+            src = obs[f"S{i}"] if pseudo else s
+            ctrl[f"S{i}_c{j}"] = markov(src, rng)
 
     workdir = tempfile.mkdtemp(prefix=f"locus_{name}_", dir=OUTDIR_TMP)
     try:
@@ -178,12 +186,18 @@ def scan_one(job):
         shutil.rmtree(workdir, ignore_errors=True)
 
     n = len(obs)
+    # run_fimo() indexes hits by motif -> copies; invert it so the audit file is
+    # per copy. (Writing obs_hits[cname] directly always returned an empty set.)
+    obs_by_copy = defaultdict(set)
+    for m, copies in obs_hits.items():
+        for c in copies:
+            obs_by_copy[c].add(m)
     raw_path = os.path.join(outdir, "raw", f"{name}.tsv.gz")
     with gzip.open(raw_path, "wt") as fh:
         fh.write("copy\tn_motifs_hit\tmotifs\n")
         for cname in obs:
-            fh.write(f"{cname}\t{len(obs_hits.get(cname, set()))}\t"
-                     f"{','.join(sorted(obs_hits.get(cname, set()))[:50])}\n")
+            ms = sorted(obs_by_copy.get(cname, set()))
+            fh.write(f"{cname}\t{len(ms)}\t{','.join(ms)}\n")
 
     k1 = {m: 0 for m in ALL_MOTIFS}
     for m, copies in obs_hits.items():
@@ -194,9 +208,10 @@ def scan_one(job):
         if m in k2:
             k2[m] = len(copies)
 
+    n_ctrl_seq = len(ctrl)
     pvals = {}
     for m in ALL_MOTIFS:
-        p0 = (k2[m] + 0.5) / (n + 1)
+        p0 = (k2[m] + 0.5) / (n_ctrl_seq + 1)
         pvals[m] = binom_sf(k1[m], n, p0)
     qvals = bh(pvals)
 
@@ -205,12 +220,12 @@ def scan_one(job):
         if k1[m] < max(min_copies_hit, 2):
             continue
         frac = k1[m] / n
-        cfrac = k2[m] / n
+        cfrac = k2[m] / n_ctrl_seq
         if frac < min_frac or qvals[m] >= qval:
             continue
         passed.append((m, k1[m], n, frac, cfrac, frac / cfrac if cfrac else float("inf"),
                        pvals[m], qvals[m]))
-    return name, n, len(obs_hits), passed
+    return name, n, sum(1 for c in obs if obs_by_copy.get(c)), passed
 
 
 def main():
@@ -228,14 +243,23 @@ def main():
                     help="CSV with subfamily,family columns")
     ap.add_argument("--gene-map", default="refs/gene_motif_map.tsv",
                     help="TSV with motif_id,source,gene,accession; adds tf_gene")
-    ap.add_argument("--outdir", default="results/locus_scan")
+    ap.add_argument("--outdir", default="results/locus_scan_v4")
     ap.add_argument("--names", default="", help="comma list; default all")
-    ap.add_argument("--max-copies", type=int, default=50)
+    ap.add_argument("--max-copies", type=int, default=100,
+                    help="copies per subfamily; 0 = use every eligible copy")
     ap.add_argument("--min-len", type=int, default=50)
+    ap.add_argument("--length-floor", type=int, default=150,
+                    help="never sample copies shorter than this (default 150)")
+    ap.add_argument("--min-len-frac", type=float, default=0.5,
+                    help="also require length >= this fraction of the "
+                         "subfamily's median copy length (default 0.5)")
     ap.add_argument("--qvalue", type=float, default=0.05)
     ap.add_argument("--min-frac", type=float, default=0.2)
     ap.add_argument("--min-copies-hit", type=int, default=3)
     ap.add_argument("--procs", type=int, default=8)
+    ap.add_argument("--n-control", type=int, default=5,
+                    help="Markov control sequences drawn per copy (default 5); "
+                         "the null hit rate is estimated from n_copies * this")
     ap.add_argument("--pseudo-observed", action="store_true",
                     help="negative control: copies are Markov draws too")
     args = ap.parse_args()
@@ -302,7 +326,23 @@ def main():
 
     jobs = []
     for name in sorted(subs):
-        rows = sorted(loci.get(name, []), key=lambda r: r[4])[:args.max_copies]
+        pool = loci.get(name, [])
+        if len(pool) < 5:
+            continue
+        # Length-aware sampling. Sorting by divergence alone selects short
+        # perfect-match fragments (milliDiv=0), and a 50-100 bp fragment has
+        # ~45 windows: MER41B's 50 "least-diverged" copies averaged 65 bp and
+        # hit zero motifs out of 2,386, while its 50 longest copies carried
+        # STAT1 in 46/50. Keep copies that are at least half the subfamily's
+        # median length (and never shorter than --length-floor), then rank by
+        # divergence.
+        lengths = sorted(r[2] - r[1] for r in pool)
+        med = lengths[len(lengths) // 2]
+        floor = max(args.length_floor, args.min_len_frac * med)
+        eligible = [r for r in pool if (r[2] - r[1]) >= floor]
+        rows = sorted(eligible, key=lambda r: r[4])
+        if args.max_copies > 0:
+            rows = rows[:args.max_copies]
         seqs = []
         for chrom, start, end, strand, _q in rows:
             s = fa.fetch(chrom, start, end)
@@ -313,8 +353,9 @@ def main():
         if len(seqs) >= 5:
             jobs.append((name, seqs, args.pwm, args.bg if hasattr(args, "bg") else "",
                          args.max_copies, args.qvalue, args.min_frac,
-                         args.min_copies_hit, args.outdir, abs(hash(name)) % 10000,
-                         args.pseudo_observed))
+                         args.min_copies_hit, args.outdir,
+                         zlib.crc32(name.encode()) % 100000,
+                         args.pseudo_observed, args.n_control))
     print(f"[locus] {len(jobs)} subfamilies with >=5 copies", flush=True)
 
     results = []

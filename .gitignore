@@ -1,6 +1,7 @@
 # downloaded reference data: never commit (see scripts/fetch_refs.sh)
 refs/archives/
 refs/pwm/
+refs/rmsk.txt
 refs/consensus/consensus_columns.tsv.gz
 refs/genome/
 refs/meme.tar.gz
