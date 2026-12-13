@@ -25,7 +25,12 @@ JASPAR_SHA="084417ca9ead6808e240c7faabf2c8d39000a5dba4c8ad4f73143a0d23be04e5"
 HOCOMOCO_URL="https://hocomoco14.autosome.org/final_bundle/hocomoco14/H14CORE/H14CORE_pwm.tar.gz"
 HOCOMOCO_SHA="c1fae3bc670c38e55a4b3eebf75d39c424e09c8005f212a30e86438a0c9cdf71"
 RMSK_URL="https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/rmsk.txt.gz"
+# sha256 of the DECOMPRESSED UCSC table (rmsk.txt.gz has its own hash; this
+# pipeline pins the text it actually parses).
 RMSK_SHA="c7935a24ce1a1ac2762a91a0f77c2c673193580cc74cbe8d5b0c6ecfa0c4769a"
+# sha256 of the ERV subset that scripts/subset_rmsk.py derives from that table
+# (693,078 loci / 550 subfamilies, chr1-22 + X + Y, repFamily matching ERV*).
+RMSK_ERV_SHA="4bd0fbf00be889fcdada99433b6c1fc84b96eb19c28fc5410d99fe519b998001"
 GENOME_URL="https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_34/GRCh38.primary_assembly.genome.fa.gz"
 GENOME_SHA="e49b92b3e4f321bf254c042f25b726d9931c4d74c7523e8b6bb530e63b0cfd4b"
 
@@ -75,15 +80,33 @@ else
   echo "  unpack  refs/pwm/hocomoco14_core/"
 fi
 
-echo "[3/4] UCSC hg38 rmsk"
-if [ -s "$ROOT/refs/rmsk.txt" ]; then
-  echo "  exists  refs/rmsk.txt"
+echo "[3/4] UCSC hg38 rmsk -> ERV subset"
+FULL="$ROOT/refs/archives/rmsk.full.txt"
+# --check never downloads. If the decompressed table was not kept, the derived
+# subset is what gets verified (it is pinned by its own sha256).
+if [ "$CHECK_ONLY" = 1 ]; then
+  if [ -s "$FULL" ]; then
+    verify "$FULL" "$RMSK_SHA"
+  else
+    echo "  skip    refs/archives/rmsk.full.txt (not kept)"
+  fi
+  verify "$ROOT/refs/rmsk.txt" "$RMSK_ERV_SHA"
 else
-  fetch "$RMSK_URL" "$ROOT/refs/archives/rmsk.txt.gz"
-  gunzip -c "$ROOT/refs/archives/rmsk.txt.gz" > "$ROOT/refs/rmsk.txt"
-  echo "  unpack  refs/rmsk.txt"
+  if [ -s "$FULL" ]; then
+    echo "  exists  refs/archives/rmsk.full.txt"
+  else
+    fetch "$RMSK_URL" "$ROOT/refs/archives/rmsk.txt.gz"
+    gunzip -c "$ROOT/refs/archives/rmsk.txt.gz" > "$FULL.part"
+    mv "$FULL.part" "$FULL"
+    echo "  unpack  refs/archives/rmsk.full.txt"
+    verify "$FULL" "$RMSK_SHA"
+  fi
+  if [ ! -s "$ROOT/refs/rmsk.txt" ]; then
+    python3 "$ROOT/scripts/subset_rmsk.py" "$FULL" "$ROOT/refs/rmsk.txt"
+    echo "  subset  refs/rmsk.txt (693,078 loci, 550 subfamilies)"
+  fi
+  verify "$ROOT/refs/rmsk.txt" "$RMSK_ERV_SHA"
 fi
-[ "$CHECK_ONLY" = 1 ] && verify "$ROOT/refs/rmsk.txt" "$RMSK_SHA"
 
 if [ "$WITH_GENOME" = 1 ]; then
   echo "[4/4] GRCh38 primary assembly (GENCODE v34)"

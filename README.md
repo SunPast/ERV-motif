@@ -84,7 +84,7 @@ pandas.
 
 ## Reference data
 
-Nothing biological is committed to this repository except the 550 consensus
+Nothing biological is committed to this repository except the consensus
 sequences and two small lookup tables. Downloads are pinned by sha256 in
 `scripts/fetch_refs.sh`, and `bash scripts/fetch_refs.sh --check` verifies them.
 
@@ -95,13 +95,21 @@ sequences and two small lookup tables. Downloads are pinned by sha256 in
 | `refs/archives/rmsk.txt.gz` | UCSC hg38 `rmsk` table | 140 MB |
 | `refs/genome/*.fa.gz` | GENCODE v34 primary assembly | 950 MB |
 
+`refs/rmsk.txt` is not downloaded as-is: `scripts/subset_rmsk.py` keeps the
+primary contigs (chr1-22, X, Y) and the `repFamily` values starting with `ERV`
+(ERV1, ERV1?, ERVK, ERVL, ERVL?, ERVL-MaLR), producing 693,078 loci over 550
+subfamilies. The script asserts both counts, and `fetch_refs.sh` pins the output
+by sha256, so a fresh clone rebuilds the same file the canonical scan read.
+Nine columns (bin, swScore, milliDel, milliIns, genoLeft, repStart, repEnd,
+repLeft, id) are written as 0 in that step — see [Limits](#limits).
+
 Committed instead:
 
 | file | content |
 |---|---|
-| `refs/consensus/consensus.fa` | 550 subfamily consensus sequences |
-| `refs/consensus/consensus_summary.tsv` | copies, length, coverage, N/IUPAC fraction |
-| `refs/subfamilies.csv` | `subfamily,family` for all 550 ERV subfamilies |
+| `refs/consensus/consensus.fa` | consensus sequences for the 527 subfamilies with enough copies to rebuild one |
+| `refs/consensus/consensus_summary.tsv` | one row per subfamily (550): copies, length, coverage, N/IUPAC fraction; 23 rows have `cons_len=0` |
+| `refs/subfamilies.csv` | `subfamily,family` for all 550 ERV subfamilies; this, not `consensus.fa`, is the scan's name list |
 | `refs/gene_motif_map.tsv` | `motif_id,source,gene,accession` for the 2,474 motifs |
 
 ## Method
@@ -128,7 +136,8 @@ after correcting for ~2,500 motifs a 400-500 bp element has almost no power, and
 majority voting erases motifs that only some copies carry. Measured: the
 consensus-level scan kept 3,746 rows, but 49% of them reappeared on order-1
 controls. Scanning real copies per subfamily, each with its own control,
-drops the control false-positive rate to 0.3% and recovers the known biology
+drops the control false-positive rate to 0.22% (measured in
+`results/locus_control_v2`, see Statistics) and recovers the known biology
 (LTR7B carries KLF4 in 76% of copies versus 34% in controls).
 
 Copy selection is length-aware: a copy must be at least
@@ -144,12 +153,21 @@ Markov controls per copy; for each motif count copies with at least one hit and
 estimate the null rate from all `5 x n` control sequences,
 `p0 = (k_ctrl + 0.5)/(n_ctrl + 1)`, test `k_obs` against `p0`, then
 Benjamini-Hochberg across all motifs within the subfamily. Keep rows with
-`q < 0.05`, carriage >= 20%, and >= 3 copies. Pairs that also survive on the
-control run are blacklisted. The RNG seed is `crc32(subfamily)`. A single
-control per copy estimates `p0` with SD ~0.03, and because the binomial tail is
-exponential in `p0` that is enough to flip ~20% of the passing set between two
-runs; five controls cut the SD to ~0.013 and a fixed seed makes a rerun
-reproducible.
+`q < 0.05`, carriage >= 20%, and >= 3 copies. The RNG seed is `crc32(subfamily)`.
+A single control per copy estimates `p0` with SD ~0.03, and because the binomial
+tail is exponential in `p0` that is enough to flip ~20% of the passing set
+between two runs; five controls cut the SD to ~0.013 and a fixed seed makes a
+rerun reproducible.
+
+The negative control is a *rate*, not a filter: the scan is repeated on the
+control sequences and the pairs that would still pass are reported. In
+`results/locus_control_v2` (the same 100-copy design, same thresholds) 3,006 of
+546 x 2,474 = 1,350,804 pairs survive, i.e. 0.22%; 907 of them (0.07%) also
+reach `q_bh < 0.01`. Earlier notes quoted 0.098% for this quantity; that figure
+is not reproducible from any artifact in this repository, so it is not used
+here. No automatic blacklist of control-passing pairs is applied — the canonical
+table is the real-copy scan, and control overlap is handled by the per-copy
+matched controls, BH correction and the carriage thresholds above.
 
 **4. Cross-subfamily specificity.** The test above asks whether a motif beats
 its own composition-matched control. A different question is whether a TF binds
@@ -225,8 +243,20 @@ motif carriage in every genomic copy, or in every sample.
   rates are not independent observations.
 - 8 of 550 subfamilies are absent from the final table: 546 have raw scans and
   542 have at least one motif passing correction.
+- `refs/rmsk.txt` keeps only `milliDiv`; `milliDel` and `milliIns` are zeroed by
+  `scripts/subset_rmsk.py`, so the "divergence" that ranks copies is substitution
+  divergence alone. The file is pinned in that form so a reproduction matches the
+  canonical v4 tables; re-ranking with the indel columns would select a slightly
+  different set of copies.
+- No control-passing pair is blacklisted from the canonical table (the rate is
+  reported instead, see Statistics), so a row can in principle also be explained
+  by dinucleotide composition; `frac_control_copies_with_hit` is the column to
+  check for that.
+- Seven subfamilies are represented by fewer than 10 scanned copies (minimum 5);
+  their p/q values are not comparable with the rest and should be read through
+  `frac_copies_with_hit`, per the ordering rule above.
 - `ratio` is undefined when the control rate is zero. The TSV/CSV stores
-  `Infinity`, and the companion PostgreSQL column is `double precision` so the
+  `inf`, and the companion PostgreSQL column is `double precision` so the
   79 legitimate infinite ratios are preserved rather than silently converted to
   `NULL`.
 
@@ -234,6 +264,7 @@ motif carriage in every genomic copy, or in every sample.
 
 ```
 scripts/fetch_refs.sh        download + checksum reference data
+scripts/subset_rmsk.py       UCSC rmsk -> the 693,078-locus ERV subset
 scripts/prepare_motifs.py    JASPAR + HOCOMOCO -> combined_pwm.meme + motif_index.tsv
 scripts/build_consensus.py   rebuild refs/consensus from rmsk + genome
 scripts/scan_motifs_locus.py main 100-copy analysis (canonical v4)
