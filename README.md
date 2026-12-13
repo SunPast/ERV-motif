@@ -255,6 +255,12 @@ motif carriage in every genomic copy, or in every sample.
 - Seven subfamilies are represented by fewer than 10 scanned copies (minimum 5);
   their p/q values are not comparable with the rest and should be read through
   `frac_copies_with_hit`, per the ordering rule above.
+- The binomial test mixes granularities: `k_obs` counts **copies** with at least
+  one hit, while `p0` is estimated per **control sequence** over `5 x n` of them.
+  Under the null a copy is hit with probability `1-(1-p0)^5`, so testing against
+  `p0` is anti-conservative by up to about 5x in the tail. The carriage (>= 20%)
+  and >= 3 copy thresholds, not the p-value, are what keep the control rate at
+  0.22%.
 - `ratio` is undefined when the control rate is zero. The TSV/CSV stores
   `inf`, and the companion PostgreSQL column is `double precision` so the
   79 legitimate infinite ratios are preserved rather than silently converted to
